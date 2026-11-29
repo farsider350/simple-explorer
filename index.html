@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AusCash Explorer</title>
+<style>
+:root{--bg:#eef2ee;--panel:#fbfcfa;--ink:#16221d;--mute:#5d6b64;--line:#d3dbd4;--acc:#b8651b;--acc2:#2c6b5e;--bad:#b3261e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a17;--panel:#16231f;--ink:#e6efe9;--mute:#8da096;--line:#27382f;--acc:#e0933f;--acc2:#5fb3a1;--bad:#ff8a80;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.88em}
+a{color:var(--acc2);text-decoration:none}a:hover{text-decoration:underline}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:14px 20px;border-bottom:3px solid var(--acc);background:var(--panel)}
+header h1{margin:0;font-size:20px}header h1 a{color:var(--ink)}
+form{flex:1;min-width:240px;display:flex;gap:8px}
+input{flex:1;padding:9px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+button{padding:9px 14px;border:0;border-radius:6px;background:var(--acc2);color:var(--bg);font:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--mute);display:inline-block;margin-right:6px}.dot.ok{background:#3aa76d}.dot.bad{background:var(--bad)}
+main{max-width:1180px;margin:0 auto;padding:20px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px}
+h2{font-size:16px;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px 0}
+.grid div{padding:2px 12px;border-left:3px solid var(--acc)}.grid b{display:block;font-size:18px}.grid span{color:var(--mute);font-size:13px}
+.cols{display:grid;grid-template-columns:2fr 1fr;gap:16px}.cols.eq{grid-template-columns:1fr 1fr}@media(max-width:860px){.cols,.cols.eq{grid-template-columns:1fr}}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mute);font-weight:600;font-size:13px}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}.kv dt{color:var(--mute)}.kv dd{margin:0;word-break:break-all}
+pre{overflow:auto;background:var(--bg);padding:10px;border-radius:6px;max-height:360px}
+.err{color:var(--bad)}.mute{color:var(--mute)}.nav{display:flex;gap:16px;margin-top:10px}
+svg text{fill:var(--mute);font-size:10px}
+</style></head><body>
+<header>
+<h1><a href="#/">AusCash Explorer</a></h1>
+<form id="f"><input id="q" placeholder="Block height, block hash or transaction id" aria-label="Search" autocomplete="off"><button>Search</button></form>
+<span class="mute"><i class="dot" id="st"></i><span id="stt">connecting</span></span>
+</header>
+<main id="app"></main>
+<script>
+// ---- Settings: point api at the HTTPS proxy on your VPS ----
+const CFG={api:"https://aus-api.example.com",coin:"AUS",decimals:8,refreshMs:30000,pool:true};
+
+const $=s=>document.querySelector(s),app=$("#app"),bc=new Map();
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const n=x=>x==null?"–":Number(x).toLocaleString();
+const amt=v=>v==null?"–":Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:CFG.decimals})+" "+CFG.coin;
+const bytes=b=>b<1024?b+" B":b<1048576?(b/1024).toFixed(1)+" KB":b<1073741824?(b/1048576).toFixed(2)+" MB":(b/1073741824).toFixed(2)+" GB";
+const hr=h=>{const u=["H/s","KH/s","MH/s","GH/s","TH/s","PH/s"];let i=0;while(h>=1000&&i<5){h/=1000;i++}return h.toFixed(2)+" "+u[i]};
+const dt=t=>new Date(t*1000).toLocaleString();
+const ago=t=>{const s=Math.max(0,Date.now()/1000-t);return s<60?Math.floor(s)+"s ago":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":Math.floor(s/86400)+"d ago"};
+const sh=(h,k=10)=>h.slice(0,k)+"…"+h.slice(-k);
+const bl_=h=>`<a class="mono" href="#/block/${h}">${sh(h)}</a>`,tl_=h=>`<a class="mono" href="#/tx/${h}">${sh(h)}</a>`;
+const kv=r=>`<dl class="kv">${r.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+const raw=o=>`<details><summary>Raw JSON</summary><pre class="mono">${esc(JSON.stringify(o,null,2))}</pre></details>`;
+const status=ok=>{$("#st").className="dot "+(ok?"ok":"bad");$("#stt").textContent=ok?"node online":"node unreachable"};
+
+async function post(body){const r=await fetch(CFG.api+"/rpc",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.ok&&r.status!==500)throw new Error("API returned "+r.status);return r.json()}
+async function rpc(m,p=[]){const j=await post({method:m,params:p});if(j.error)throw new Error(j.error.message||j.error);return j.result}
+async function batch(c){const js=await post(c.map(([method,params])=>({method,params:params||[]})));return js.map(j=>j.error?null:j.result)}
+async function blocks(hs){const need=hs.filter(h=>!bc.has(h));if(need.length)(await batch(need.map(h=>["getblock",[h]]))).forEach((b,i)=>b&&bc.set(need[i],b));return hs.map(h=>bc.get(h)).filter(Boolean)}
+async function gettx(id,h){try{if(h)return await rpc("getrawtransaction",[id,1,h])}catch{}try{return await rpc("getrawtransaction",[id,1])}catch(e){throw new Error(e.message+" (older transactions need txindex=1 on the node)")}}
+const addr=o=>o.scriptPubKey?(o.scriptPubKey.address||(o.scriptPubKey.addresses||[]).join(", ")||o.scriptPubKey.type):"–";
+
+function bars(v,color,fmt=n){const m=Math.max(...v,1),w=300/v.length;return `<svg viewBox="0 0 300 100" width="100%" role="img">${v.map((x,i)=>`<rect x="${i*w+1}" y="${95-x/m*80}" width="${w-2}" height="${x/m*80}" fill="${color}"><title>${fmt(x)}</title></rect>`).join("")}<text x="0" y="10">max ${fmt(m)}</text></svg>`}
+
+async function pool(){try{const g=await fetch(CFG.api+"/p2pool/global_stats").then(r=>r.json());const rows=Object.entries(g).filter(([,v])=>typeof v!="object").slice(0,12).map(([k,v])=>[esc(k),esc(typeof v=="number"?v.toLocaleString():v)]);return `<section><h2>P2Pool</h2>${kv(rows)}</section>`}catch{return `<section><h2>P2Pool</h2><p class="mute">Pool API not reachable.</p></section>`}}
+
+async function home(){
+ const[info,net,mem,mine]=await batch([["getblockchaininfo"],["getnetworkinfo"],["getmempoolinfo"],["getmininginfo"]]);
+ if(!info)throw new Error("The node isn’t responding. Check the API proxy and that the node is running.");
+ const top=info.blocks,hs=await batch(Array.from({length:Math.min(30,top+1)},(_,i)=>["getblockhash",[top-i]])),b=await blocks(hs.filter(Boolean));
+ const iv=b.slice(0,-1).map((x,i)=>x.time-b[i+1].time),avg=iv.length?iv.reduce((a,c)=>a+c,0)/iv.length:0;
+ const[mp]=await batch([["getrawmempool"]]);
+ const S=[["Height",n(top)],["Last block",ago(b[0].time)],["Chain",esc(info.chain||"main")],["Difficulty",n(+Number(info.difficulty).toFixed(4))],["Network hashrate",mine&&mine.networkhashps!=null?hr(mine.networkhashps):"–"],["Average block time",avg?Math.round(avg)+" s":"–"],["Mempool",n(mem&&mem.size)+" tx"],["Mempool size",mem?bytes(mem.bytes):"–"],["Peers",net?n(net.connections):"–"],["Node",net?esc(net.subversion):"–"],["Synced",(info.verificationprogress*100).toFixed(2)+"%"],["Chain size on disk",info.size_on_disk?bytes(info.size_on_disk):"–"]];
+ const rows=b.slice(0,20).map((x,i)=>`<tr><td><a href="#/block/${x.height}">${n(x.height)}</a></td><td>${ago(x.time)}</td><td>${bl_(x.hash)}</td><td>${x.tx.length}</td><td>${bytes(x.size)}</td><td>${i<iv.length?iv[i]+" s":"–"}</td></tr>`).join("");
+ const rev=[...b].reverse();
+ return `<section><div class="grid">${S.map(([k,v])=>`<div><b>${v}</b><span>${k}</span></div>`).join("")}</div></section>
+ <div class="cols eq"><section><h2>Seconds between blocks (last ${iv.length})</h2>${bars([...iv].reverse(),"var(--acc)",x=>x+" s")}</section><section><h2>Transactions per block</h2>${bars(rev.map(x=>x.tx.length),"var(--acc2)")}</section></div>
+ <div class="cols"><section><h2>Latest blocks</h2><div class="scroll"><table><tr><th>Height</th><th>Age</th><th>Hash</th><th>Txs</th><th>Size</th><th>Interval</th></tr>${rows}</table></div></section>
+ <div><section><h2>Mempool</h2>${mp&&mp.length?mp.slice(0,10).map(t=>`<div>${tl_(t)}</div>`).join("")+(mp.length>10?`<p class="mute">and ${mp.length-10} more</p>`:""):'<p class="mute">Empty.</p>'}</section>${CFG.pool?await pool():""}</div></div>`;
+}
+
+async function block(q){
+ const h=/^\d+$/.test(q)?await rpc("getblockhash",[+q]):q,b=await rpc("getblock",[h]),ids=b.tx.map(t=>typeof t=="string"?t:t.txid);
+ let cb=null;try{cb=await gettx(ids[0],h)}catch{}
+ const reward=cb?cb.vout.reduce((a,o)=>a+o.value,0):null;
+ return `<section><h2>Block ${n(b.height)}</h2>${kv([["Hash",`<span class="mono">${esc(b.hash)}</span>`],["Time",dt(b.time)+" ("+ago(b.time)+")"],["Confirmations",n(b.confirmations)],["Transactions",n(ids.length)],["Size",bytes(b.size)],["Difficulty",n(+Number(b.difficulty).toFixed(4))],["Version",esc(b.versionHex||b.version)],["Bits / nonce",esc(b.bits)+" / "+esc(b.nonce)],["Merkle root",`<span class="mono">${esc(b.merkleroot)}</span>`],["Coinbase output",cb?amt(reward):"–"],["Paid to",cb?esc(addr(cb.vout[0])):"–"],["Previous",b.previousblockhash?bl_(b.previousblockhash):"–"],["Next",b.nextblockhash?bl_(b.nextblockhash):"latest block"]])}
+ <div class="nav">${b.height>0?`<a href="#/block/${b.height-1}">Previous block</a>`:""}${b.nextblockhash?`<a href="#/block/${b.height+1}">Next block</a>`:""}</div></section>
+ <section><h2>Transactions</h2>${ids.slice(0,200).map((t,i)=>`<div>${i?"":"<span class='mute'>coinbase </span>"}${tl_(t)}</div>`).join("")}${ids.length>200?`<p class="mute">Showing the first 200 of ${ids.length}.</p>`:""}</section><section>${raw(b)}</section>`;
+}
+
+async function tx(id){
+ const t=await gettx(id),out=t.vout.reduce((a,o)=>a+o.value,0);let inn=0,known=true;
+ const vin=t.vin.map(v=>{if(v.coinbase)return `<tr><td colspan="3">Coinbase (newly minted coins)</td></tr>`;const p=v.prevout;if(p)inn+=p.value;else known=false;return `<tr><td>${tl_(v.txid)}:${v.vout}</td><td>${p?esc(addr(p)):"–"}</td><td>${p?amt(p.value):"–"}</td></tr>`}).join("");
+ const vout=t.vout.map(o=>`<tr><td>${o.n}</td><td class="mono">${esc(addr(o))}</td><td>${amt(o.value)}</td></tr>`).join("");
+ const cbase=t.vin[0]&&t.vin[0].coinbase;
+ return `<section><h2>Transaction</h2>${kv([["Txid",`<span class="mono">${esc(t.txid)}</span>`],["Status",t.confirmations?n(t.confirmations)+" confirmations":"Unconfirmed (in mempool)"],["Block",t.blockhash?bl_(t.blockhash):"–"],["Time",t.time?dt(t.time):"–"],["Size",bytes(t.size)],["Total output",amt(out)],["Fee",cbase?"None (coinbase)":known?amt(inn-out):"Needs a newer node (verbosity 3)"],["Locktime",n(t.locktime)]])}</section>
+ <div class="cols eq"><section><h2>Inputs (${t.vin.length})</h2><div class="scroll"><table><tr><th>From</th><th>Address</th><th>Amount</th></tr>${vin}</table></div></section><section><h2>Outputs (${t.vout.length})</h2><div class="scroll"><table><tr><th>#</th><th>Address</th><th>Amount</th></tr>${vout}</table></div></section></div><section>${raw(t)}</section>`;
+}
+
+async function route(quiet){
+ const[,k,v]=location.hash.split("/");if(!quiet)app.innerHTML='<p class="mute">Loading…</p>';
+ try{const h=k=="block"?await block(v):k=="tx"?await tx(v):await home();app.innerHTML=h;status(true);window.scrollTo(0,quiet?scrollY:0)}
+ catch(e){status(!/unreachable|isn’t responding|Failed to fetch/.test(e.message));app.innerHTML=`<section><p class="err">${esc(e.message)}</p></section>`}
+}
+$("#f").onsubmit=async e=>{e.preventDefault();const q=$("#q").value.trim();if(!q)return;
+ if(/^\d+$/.test(q))location.hash="#/block/"+q;
+ else if(/^[0-9a-fA-F]{64}$/.test(q)){try{await rpc("getblock",[q]);location.hash="#/block/"+q}catch{location.hash="#/tx/"+q}}
+ else app.innerHTML='<section><p class="err">Enter a block height, block hash or transaction id. Address search needs an address index on the node.</p></section>'};
+addEventListener("hashchange",()=>route());
+setInterval(()=>{if(!location.hash||location.hash=="#/")route(true)},CFG.refreshMs);
+route();
+</script></body></html>
